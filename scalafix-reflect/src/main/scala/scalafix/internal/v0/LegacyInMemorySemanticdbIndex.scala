@@ -11,8 +11,8 @@ import scalafix.internal.config.ScalaVersion
 import scalafix.internal.patch.CrashingSemanticdbIndex
 import scalafix.internal.reflect.ClasspathOps
 import scalafix.internal.symtab.SymbolTable
-import scalafix.internal.v1._
 import scalafix.internal.v1.Implicits._
+import scalafix.internal.v1._
 import scalafix.util.SemanticdbIndex
 import scalafix.v0
 import scalafix.v0.Database
