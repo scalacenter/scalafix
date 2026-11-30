@@ -1,4 +1,4 @@
-package scalafix.internal
+package scalafix.internal.v1
 
 import java.net.URI
 import java.nio.charset.StandardCharsets
@@ -10,30 +10,34 @@ import scala.meta.internal.io.FileIO
 import scala.meta.internal.{semanticdb => s}
 import scala.meta.io.AbsolutePath
 
-package object v1 {
+object Implicits {
 
-  implicit class XtensionTextDocumentFix(sdoc: s.TextDocument) {
+  implicit class XtensionTextDocumentFix(val self: s.TextDocument)
+      extends AnyVal {
+
     def abspath(sourceroot: URI): AbsolutePath = {
-      val absuri = sourceroot.resolve(URI.create(sdoc.uri))
+      val absuri = sourceroot.resolve(URI.create(self.uri))
       AbsolutePath(Paths.get(absuri))
     }
+
     def input(abspath: AbsolutePath): Input = {
       val text = FileIO.slurp(abspath, StandardCharsets.UTF_8)
       val textMD5 = FingerprintOps.md5(text)
       require(
-        textMD5 == sdoc.md5,
+        textMD5 == self.md5,
         s"MD5 fingerprint mismatch. " +
           s"Obtained (on disk) $textMD5. " +
-          s"Expected (in TextDocument) ${sdoc.md5}"
+          s"Expected (in TextDocument) ${self.md5}"
       )
-      val input = Input.VirtualFile(sdoc.uri, text)
-      input
+      Input.VirtualFile(self.uri, text)
     }
+
   }
 
   implicit class XtensionTextDocumentsCompanionFix(
-      sdocType: s.TextDocuments.type
-  ) {
+      val self: s.TextDocuments.type
+  ) extends AnyVal {
+
     def parseFromFile(file: AbsolutePath): s.TextDocuments = {
       val in = Files.newInputStream(file.toNIO)
       val sdocs =
@@ -52,9 +56,11 @@ package object v1 {
       }
       sdocs
     }
+
   }
 
-  implicit class XtensionTextDocumentsFix(sdocs: s.TextDocuments) {
+  implicit class XtensionTextDocumentsFix(val self: s.TextDocuments)
+      extends AnyVal {
 
     def mergeDiagnosticOnlyDocuments: s.TextDocuments = {
       // returns true if this document contains only diagnostics and nothing else.
@@ -68,19 +74,19 @@ package object v1 {
           sdocument.symbols.isEmpty &&
           sdocument.occurrences.isEmpty &&
           sdocument.synthetics.isEmpty
-      if (sdocs.documents.lengthCompare(1) <= 0) {
+      if (self.documents.lengthCompare(1) <= 0) {
         // NOTE(olafur) the most common case is that there is only a single database
         // per document so we short-circuit here if that's the case.
-        sdocs
+        self
       } else {
-        sdocs.documents match {
+        self.documents match {
           case Seq(smaindoc, sdiagdoc)
               if smaindoc.uri == sdiagdoc.uri &&
                 isOnlyMessages(sdiagdoc) =>
             val smaindoc1 = smaindoc.addDiagnostics(sdiagdoc.diagnostics: _*)
             s.TextDocuments(smaindoc1 :: Nil)
           case _ =>
-            sdocs
+            self
         }
       }
     }
