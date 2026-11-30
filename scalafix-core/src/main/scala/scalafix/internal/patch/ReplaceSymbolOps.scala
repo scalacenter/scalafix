@@ -133,7 +133,10 @@ object ReplaceSymbolOps {
           val symName = getName(sym)
           if ((null eq symName) || !symName.startsWith(name.value)) None
           else if (symName.length == name.value.length) Moved.unapply(sym)
-          else if (isSetter(symName)) Moved.unapply(sym)
+          else if (isSetter(symName)) Moved.unapply(sym).map { out =>
+            val outName = out.signature.name.stripSuffix("_=")
+            Symbol.Global(out.owner, Signature.Term(outName))
+          }
           else None
         }
         if (iter.isEmpty) None else Some(iter.next())
