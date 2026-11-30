@@ -438,6 +438,8 @@ lazy val expect = projectMatrix
         TargetAxis
           .resolve(output, Compile / unmanagedSourceDirectories)
           .value
+          // expected output that does not compile is in *-nocompile
+          .flatMap(dir => Seq(dir, file(s"$dir-nocompile")))
       )
       props.put(
         "scalaVersion",
