@@ -66,6 +66,7 @@ scalafix-tests
 ├── shared        # Code that is shared between input and unit projects
 ├── input         # Source files to be analyzed and fixed by rules
 ├── output        # Expected output from running rewrite rules
+│                 # (output that doesn't compile is in *-nocompile directories)
 └── expect        # Verify expectations defined in input/output using testkit
 ```
 
