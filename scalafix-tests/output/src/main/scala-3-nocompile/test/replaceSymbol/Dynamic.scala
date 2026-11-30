@@ -1,15 +1,15 @@
 package test.replaceSymbol
 
 object Dynamic {
-  val a: Int = DynamicLib.select
+  val a: Int = DynamicLib.foo
   val b: Int = DynamicLib.select("bar")
-  val c: Int = DynamicLib.call(1)
-  val d: Int = DynamicLib.callNamed(n = 1)
-  DynamicLib.update = 2
+  val c: Int = DynamicLib.foo(1)
+  val d: Int = DynamicLib.foo(n = 1)
+  DynamicLib.foo = 2
 
   val lib: DynamicLib = new DynamicLib
-  val e: Int = lib.select
-  val f: Int = lib.call(1)
-  val g: Int = lib.callNamed(n = 1)
-  lib.update = 2
+  val e: Int = lib.foo
+  val f: Int = lib.foo(1)
+  val g: Int = lib.foo(n = 1)
+  lib.foo = 2
 }

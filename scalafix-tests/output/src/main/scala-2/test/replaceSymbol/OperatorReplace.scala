@@ -1,9 +1,9 @@
 package test.replaceSymbol
 
-import test.replaceSymbol.OperatorLib.{plus, prepend}
+import test.replaceSymbol.OperatorLib.plus
 object OperatorReplace {
   var x: OperatorLib.type = OperatorLib
   val a: OperatorLib.type = x plus 2
-  x plus 3
-  x prepend 4
+  x += 3
+  x ::= 4
 }
