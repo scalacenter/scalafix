@@ -117,14 +117,11 @@ object DisableSyntaxConfig extends TPrintImplicits {
 }
 
 object Keyword {
-  def unapply(token: Token): Option[String] = {
-    val prefix = token.productPrefix
-    if (kwSet.contains(prefix)) {
-      Some(prefix.drop(2).toLowerCase)
-    } else {
-      None
-    }
-  }
+  def unapply(token: Token): Option[String] =
+    // Scalameta product prefixes are not always `Kw` + capitalize(keyword)
+    // (e.g. forSome -> KwForsome), so match case-insensitively and return the
+    // configured spelling from `all`.
+    keywordByProductPrefix.get(token.productPrefix.toLowerCase)
   val all: List[String] = List(
     "abstract",
     "case",
@@ -169,7 +166,8 @@ object Keyword {
     "yield"
   )
   val set: Set[String] = all.toSet
-  private val kwSet = all.map(kw => s"Kw${kw.capitalize}").toSet
+  private val keywordByProductPrefix: Map[String, String] =
+    all.map(kw => s"Kw${kw.capitalize}".toLowerCase -> kw).toMap
 }
 
 case class DisabledKeyword(keyword: String)
