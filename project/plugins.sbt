@@ -8,4 +8,4 @@ addSbtPlugin("ch.epfl.scala" % "sbt-scalafix" % "0.14.10")
 
 // 2.1.0 (transitive dep of sbt-ghpages 0.10.0) was built against sbt 2.0.0-RC2, whose `:=` macro
 // stores the setting source in the position path, tripping sbt 2's unused-keys lint.
-addSbtPlugin("com.github.sbt" % "sbt-git" % "2.2.0")
+addSbtPlugin("com.github.sbt" % "sbt-git" % "3.0.0")
