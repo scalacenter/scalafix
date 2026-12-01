@@ -24,6 +24,7 @@ rewriting the code when possible.
 [dedis/scapegoat-scalafix](https://github.com/dedis/scapegoat-scalafix) | `io.github.dedis::scapegoat-scalafix` | Scalafix implementation of [Scapegoat](https://github.com/scapegoat-scala/scapegoat) linter for Scala 3
 [ghostbuster91/scalafix-unified](https://github.com/ghostbuster91/scalafix-unified) | `io.github.ghostbuster91.scalafix-unified::unified` | Set of opinionated rules to unify your codebase
 [tanin47/scalafix-forbidden-symbol](https://github.com/tanin47/scalafix-forbidden-symbol) | `io.github.tanin47::scalafix-forbidden-symbol` | Forbid certain packages, classes, methods, and enums in your codebase
+[dhpiggott/scalafix-definition-order](https://github.com/dhpiggott/scalafix-definition-order) | `io.github.dhpiggott::scalafix-definition-order` | Put the definitions in each scope into one top-down order, entry points first and each helper below its callers
 
 
 ## Migration rules
