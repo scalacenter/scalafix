@@ -59,9 +59,12 @@ object PatchInternals {
       }
       val finalPatch = {
         if (suppress) {
+          // adding a comment next to an unused suppression doesn't silence the
+          // warning, as the new comment is unused as well
+          val suppressible = lints.filterNot(EscapeHatch.isUnusedSuppression)
           patch.asPatch + SuppressOps.addComments(
             ctx.tokens,
-            lints.map(_.position)
+            suppressible.map(_.position)
           )
         } else {
           patch.asPatch
