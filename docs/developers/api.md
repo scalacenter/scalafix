@@ -10,7 +10,7 @@ sidebar_label: Overview
 makes the packages below available to built-in and external rules.
 
 Its X.Y.Z version scheme follows [Early SemVer](https://www.scala-lang.org/blog/2021/02/16/preventing-version-conflicts-with-versionscheme.html#early-semver-and-sbt-version-policy)
-for binary compatiblity and aims at keeping source compatibility across
+for binary compatibility and aims at keeping source compatibility across
 versions.
 - Running a rule built against an older X or 0.Y version of Scalafix may cause
   either runtime errors, or false positive/negative tree selection. In that
