@@ -59,4 +59,46 @@ class CliSuppressSuite extends BaseCliSuite {
       |}
                    """.stripMargin
   )
+
+  checkSuppress(
+    name = "don't suppress unused suppression",
+    originalFile = """
+      |object A {
+      |  def a = "" /* scalafix:ok */
+      |}
+                   """.stripMargin,
+    rule = "scala:scalafix.tests.cli.NoInts",
+    expectedFile = """
+      |object A {
+      |  def a = "" /* scalafix:ok */
+      |}
+                   """.stripMargin
+  )
+
+  checkSuppress(
+    name = "suppress int but not unused suppressions",
+    originalFile = """
+      |object A {
+      |  var a = 1
+      |  val b = "" // scalafix:ok NoInts
+      |  @SuppressWarnings(Array("scalafix:NoInts"))
+      |  val c = ""
+      |  // scalafix:off NoInts
+      |  val d = ""
+      |  // scalafix:on NoInts
+      |}
+                   """.stripMargin,
+    rule = "scala:scalafix.tests.cli.NoInts",
+    expectedFile = """
+      |object A {
+      |  var a = 1/* scalafix:ok */
+      |  val b = "" // scalafix:ok NoInts
+      |  @SuppressWarnings(Array("scalafix:NoInts"))
+      |  val c = ""
+      |  // scalafix:off NoInts
+      |  val d = ""
+      |  // scalafix:on NoInts
+      |}
+                   """.stripMargin
+  )
 }

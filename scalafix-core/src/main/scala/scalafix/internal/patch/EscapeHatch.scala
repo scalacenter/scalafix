@@ -127,6 +127,9 @@ object EscapeHatch {
     LintCategory.warning("", "Unused Scalafix suppression, this can be removed")
   private val UnusedName = RuleName("UnusedScalafixSuppression")
 
+  def isUnusedSuppression(diagnostic: RuleDiagnostic): Boolean =
+    diagnostic.rule == UnusedName
+
   private type EscapeTree = TreeMap[EscapeOffset, List[EscapeFilter]]
   private val EmptyEscapeTree: EscapeTree = TreeMap.empty
 
