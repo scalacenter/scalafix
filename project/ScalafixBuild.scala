@@ -1,19 +1,18 @@
-import Dependencies._
-import sbt._
+import scala.language.implicitConversions
+import Dependencies.*
+import sbt.*
 import sbt.Classpaths
-import sbt.Keys._
-import sbt.internal.ProjectMatrix
-import sbt.nio.Keys._
+import sbt.Keys.*
+import sbt.nio.Keys.*
 import sbt.plugins.JvmPlugin
-import com.typesafe.tools.mima.plugin.MimaPlugin.autoImport._
-import sbtbuildinfo.BuildInfoKey
-import sbtbuildinfo.BuildInfoPlugin.autoImport._
+import com.typesafe.tools.mima.plugin.MimaPlugin.autoImport.*
+import sbtbuildinfo.*
+import sbtbuildinfo.BuildInfoPlugin.autoImport.{given, *}
 import sbtversionpolicy.SbtVersionPolicyPlugin
-import sbtversionpolicy.SbtVersionPolicyPlugin.autoImport._
-import scalafix.sbt.ScalafixPlugin.autoImport._
+import sbtversionpolicy.SbtVersionPolicyPlugin.autoImport.*
+import scalafix.sbt.ScalafixPlugin.autoImport.*
 import com.github.sbt.sbtghpages.GhpagesKeys
 import scala.util.Properties
-import scala.util.Try
 
 object ScalafixBuild extends AutoPlugin with GhpagesKeys {
   override def trigger = allRequirements
@@ -32,40 +31,39 @@ object ScalafixBuild extends AutoPlugin with GhpagesKeys {
     // https://github.com/scalameta/scalameta/issues/2485
     lazy val coreScalaVersions = scala2Versions
     lazy val cliScalaVersions = {
-      val unsupportedVersions: Set[String] =
-        if (Properties.isJavaAtLeast("25")) Set(scala212, scala35, scala36)
-        else if (!Properties.isJavaAtLeast("17"))
-          Set(scala38, scala39, scala3Next)
-        else Set.empty
-      (coreScalaVersions ++ scala3Versions).filterNot(unsupportedVersions)
+      def isSupportedOnRuntimeJavaVersion(scalaVersion: String): Boolean = {
+        import Properties.isJavaAtLeast
+
+        val majorMinor = CrossVersion.partialVersion(scalaVersion).get
+
+        majorMinor match {
+          case (3, 5) | (3, 6) => !isJavaAtLeast("25")
+          case (3, 7) => !isJavaAtLeast("26")
+          case _ => true
+        }
+      }
+
+      (coreScalaVersions ++ scala3Versions)
+        .filter(isSupportedOnRuntimeJavaVersion)
     }
     lazy val cliScalaVersionsWithTargets: Seq[(String, TargetAxis)] =
-      cliScalaVersions.map(sv => (sv, TargetAxis(sv))) ++
-        cliScalaVersions.intersect(scala2Versions).flatMap { sv =>
-          def previousVersions(scalaVersion: String): Seq[String] = {
-            val split = scalaVersion.split('.')
-            val binaryVersion = split.take(2).mkString(".")
-            val compilerVersion = Try(split.last.toInt).toOption
-            val previousPatchVersions =
-              compilerVersion
-                .map(version => List.range(version - 2, version).filter(_ >= 0))
-                .getOrElse(Nil)
-            previousPatchVersions
-              .map { patch => s"$binaryVersion.$patch" }
-          }
-
-          val prevVersions = previousVersions(sv).map(prev => TargetAxis(prev))
-          val scala3FromScala2 = TargetAxis(scala3Next)
-          val xsource3 = TargetAxis(sv, xsource3 = true)
-
-          (prevVersions :+ xsource3).map((sv, _))
-        } ++ cliScalaVersions.intersect(Seq(scala3Next)).flatMap { sv =>
+      cliScalaVersions.flatMap {
+        case sv if scala2Versions.contains(sv) =>
           Seq(
-            (sv, TargetAxis(scala213)),
-            (sv, TargetAxis(scala3LTS))
+            sv -> TargetAxis(sv),
+            sv -> TargetAxis(sv, xsource3 = true)
           )
-        }
+        case sv if sv == scala3Next =>
+          Seq(
+            sv -> TargetAxis(sv),
+            sv -> TargetAxis(scala213),
+            sv -> TargetAxis(scala3LTS)
+          )
+        case sv => Seq(sv -> TargetAxis(sv))
+      }
 
+    // Publishing to Ivy is a side effect; a cache hit would skip the publish.
+    @transient
     lazy val publishLocalTransitive =
       taskKey[Unit]("Run publishLocal on this project and its dependencies")
     lazy val isFullCrossVersion = Seq(
@@ -131,7 +129,7 @@ object ScalafixBuild extends AutoPlugin with GhpagesKeys {
       else Nil
     )
 
-    lazy val buildInfoSettingsForCore: Seq[Def.Setting[_]] = Seq(
+    lazy val buildInfoSettingsForCore: Seq[Def.Setting[?]] = Seq(
       buildInfoKeys := Seq[BuildInfoKey](
         name,
         version,
@@ -149,6 +147,7 @@ object ScalafixBuild extends AutoPlugin with GhpagesKeys {
         "scala37" -> scala37,
         "scala38" -> scala38,
         "scala39" -> scala39,
+        "scala310" -> scala310,
         "scala3LTS" -> scala3LTS,
         "scala3Next" -> scala3Next,
         sbtVersion
@@ -157,7 +156,7 @@ object ScalafixBuild extends AutoPlugin with GhpagesKeys {
       buildInfoObject := "Versions"
     )
 
-    lazy val buildInfoSettingsForRules: Seq[Def.Setting[_]] = Seq(
+    lazy val buildInfoSettingsForRules: Seq[Def.Setting[?]] = Seq(
       buildInfoObject := "RulesBuildInfo"
     )
 
@@ -173,7 +172,7 @@ object ScalafixBuild extends AutoPlugin with GhpagesKeys {
     ): Def.Initialize[T] =
       Def.settingDyn {
         val project = lookup(matrix, scalaVersion.value)
-        Def.setting((project / key).value)
+        Def.setting((LocalProject(project.id) / key).value)
       }
 
     /**
@@ -185,14 +184,14 @@ object ScalafixBuild extends AutoPlugin with GhpagesKeys {
     ): Def.Initialize[Task[T]] =
       Def.taskDyn {
         val project = lookup(matrix, scalaVersion.value)
-        Def.task((project / key).value)
+        Def.task((LocalProject(project.id) / key).value)
       }
 
   }
 
   import autoImport._
 
-  override def globalSettings: Seq[Def.Setting[_]] = List(
+  override def globalSettings: Seq[Def.Setting[?]] = List(
     excludeLintKeys += scalafixConfig, // defined on projects where ScalafixPlugin is disabled
     stableVersion := (ThisBuild / version).value.replaceFirst("\\+.*", ""),
     Test / testOptions += Tests.Argument("-oD"),
@@ -231,42 +230,50 @@ object ScalafixBuild extends AutoPlugin with GhpagesKeys {
     },
     Test / publishArtifact := false,
     licenses := Seq(
-      "Apache-2.0" -> url("http://www.apache.org/licenses/LICENSE-2.0")
+      License("Apache-2.0", uri("http://www.apache.org/licenses/LICENSE-2.0"))
     ),
-    homepage := Some(url("https://github.com/scalacenter/scalafix")),
+    homepage := Some(uri("https://github.com/scalacenter/scalafix")),
     autoAPIMappings := true,
-    apiURL := Some(url("https://scalacenter.github.io/scalafix/")),
+    apiURL := Some(uri("https://scalacenter.github.io/scalafix/")),
     organization := orgScalaCenter,
     developers ++= Developers.list
   )
 
   private val PreviousScalaVersion: Map[String, Option[String]] = Map(
-    "3.9.0" -> None
+    "3.10.1" -> Some("3.10.0")
   )
 
-  override def buildSettings: Seq[Setting[_]] = List(
+  // coursier-versions treats any plain literal after a `-` as a pre-release, which is
+  // only compatible with itself; these Maven suffixes denote release flavors instead
+  private val VersionWithReleaseFlavor = "(.+)-(?:jre|r)".r
+
+  override def buildSettings: Seq[Setting[?]] = List(
     // https://github.com/sbt/sbt/issues/5568#issuecomment-1094380636
     versionPolicyIgnored ++=
       runtimeDepsForBackwardCompatibility.map(m => m.organization %% m.name),
     versionPolicyIgnoredInternalDependencyVersions :=
       Some("^\\d+\\.\\d+\\.\\d+\\+\\d+".r),
     versionScheme := Some("early-semver"),
+    versionPolicyModuleVersionExtractor := Function.unlift { (m: ModuleID) =>
+      m.revision match {
+        case VersionWithReleaseFlavor(v) => Some(v)
+        case _ => None
+      }
+    },
     libraryDependencySchemes ++= Seq(
       // Scala 3 compiler
-      orgScalaLangMod % "scala-asm" % VersionScheme.Always,
-      "org.eclipse.lsp4j" % "org.eclipse.lsp4j" % VersionScheme.Always,
-      "org.eclipse.lsp4j" % "org.eclipse.lsp4j.jsonrpc" % VersionScheme.Always,
-      // coursier-versions always return false for the *.*.*.*-r pattern jgit uses
-      Dependencies.jgit.withRevision(VersionScheme.Always)
+      orgScalaLangMod % "scala-asm" % VersionScheme.Always
     )
   )
 
-  override def projectSettings: Seq[Def.Setting[_]] = List(
+  override def projectSettings: Seq[Def.Setting[?]] = List(
     // Prevent issues with scalatest serialization
     Test / classLoaderLayeringStrategy := ClassLoaderLayeringStrategy.Flat,
-    Test / testWindows := (Test / testOnly)
-      .toTask(" -- -l scalafix.internal.tests.utils.SkipWindows")
-      .value,
+    Test / testWindows := Def.uncached {
+      val _ = (Test / testOnly)
+        .toTask(" -- -l scalafix.internal.tests.utils.SkipWindows")
+        .value
+    },
     // avoid "missing dependency" on artifacts with full scala version when bumping scala
     versionPolicyIgnored ++= {
       PreviousScalaVersion.values.flatten.toSeq.flatMap { previous =>
@@ -286,7 +293,9 @@ object ScalafixBuild extends AutoPlugin with GhpagesKeys {
       "-Wconf:cat=deprecation&msg=JavaConverters:s",
       "-Wconf:cat=deprecation&msg=AssociatedComments:s",
       // TODO: remove after replacing compat-metaconfig-macros with proper metaconfig
-      "-Wconf:msg=.*Toplevel definition .* is defined in.*:s"
+      "-Wconf:msg=.*Toplevel definition .* is defined in.*:s",
+      // TODO: remove after metaconfig is compiled with Scala 3.10+
+      "-Wconf:msg=.*ArrowAssoc.* is deprecated.*:s"
     ),
     scalacOptions += "-Wconf:origin=scala.collection.compat.*:s",
     scalacOptions ++= compilerOptions.value,
@@ -307,20 +316,24 @@ object ScalafixBuild extends AutoPlugin with GhpagesKeys {
     Compile / doc / scalacOptions ++= scaladocOptions,
     Compile / unmanagedSourceDirectories ++= {
       val dir = (Compile / sourceDirectory).value
-      scalaVersion.value match {
-        case `scala33` => Seq(dir / "scala-3.3")
-        case `scala3Next` => Seq(dir / "scala-3next")
+      val ver = scalaVersion.value
+      CrossVersion.partialVersion(ver) match {
+        case Some((3L, minor)) =>
+          val srcdir = dir / s"scala-3.$minor"
+          if (ver == scala3Next) Seq(dir / "scala-3next", srcdir)
+          else Seq(srcdir)
         case _ => Nil
       }
     },
     // Don't package sources & docs when publishing locally as it adds a significant
     // overhead when testing because of publishLocalTransitive. Tweaking publishArtifact
     // would more readable, but it would also affect remote (sonatype) publishing.
-    publishLocal / packagedArtifacts :=
-      Classpaths.packaged(Seq(Compile / packageBin)).value,
+    publishLocal / packagedArtifacts := Def.uncached(
+      Classpaths.packaged(Seq(Compile / packageBin)).value
+    ),
     scmInfo := Some(
       ScmInfo(
-        url("https://github.com/scalacenter/scalafix"),
+        uri("https://github.com/scalacenter/scalafix"),
         "scm:git:git@github.com:scalacenter/scalafix.git"
       )
     ),
@@ -338,7 +351,7 @@ object ScalafixBuild extends AutoPlugin with GhpagesKeys {
           crossVersion.value,
           previousScalaFullV,
           scalaBinaryVersion.value
-        ).getOrElse(identity[String] _)(moduleName.value)
+        ).getOrElse(identity[String])(moduleName.value)
         Set(
           organizationName.value % previousScalaVCrossName % stableVersion.value
         )

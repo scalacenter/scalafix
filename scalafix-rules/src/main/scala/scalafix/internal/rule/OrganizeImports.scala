@@ -16,6 +16,7 @@ import metaconfig.Conf
 import metaconfig.Configured
 import scalafix.internal.config.ScalaVersion
 import scalafix.internal.rule.ImportMatcher._
+import scalafix.internal.util.ImporterOps._
 import scalafix.lint.Diagnostic
 import scalafix.patch.Patch
 import scalafix.v1.AnnotatedType
@@ -154,45 +155,54 @@ class OrganizeImports(
   )(
       imports: Seq[Import]
   )(implicit doc: SemanticDocument): Patch = {
-    val (fullyQualifiedImporters, otherImporters) = {
+    val (regularImporters, otherImporters) = {
       val noUnusedIterator = imports.iterator
         .flatMap(_.importers)
         .flatMap(removeUnusedImporters(unusedImporteePositions))
 
+      val separateRelative =
+        config.groupSeparately.contains(GroupSeparately.Relative)
       val relativeImporters = new ArrayBuffer[Importer]
-      val fullyQualifiedIterator =
+      val regularIterator =
         if (config.expandRelative)
           noUnusedIterator.map { i =>
             if (isFullyQualified(diagnostics)(i)) i else expandRelative(i)
           }
+        else if (!separateRelative)
+          noUnusedIterator
         else
           noUnusedIterator.filter { i =>
             val ok = isFullyQualified(diagnostics)(i)
             if (!ok) relativeImporters += i
             ok
           }
-      val dedupedIterator = deduplicateImportees(fullyQualifiedIterator)
+      val dedupedIterator = deduplicateImportees(regularIterator)
       val expandedIterator = config.expandWildcardImportThreshold.fold(
         dedupedIterator
       ) { threshold =>
+        val expand = new WildcardImportExpander(
+          threshold,
+          imports.flatMap(_.importers),
+          hasClassfile(_)
+        )
         // Re-run deduplication: an expanded wildcard may surface a name that
         // is also imported explicitly by a sibling importer of the same prefix.
         deduplicateImportees(
-          dedupedIterator.map(
-            new WildcardImportExpander(
-              threshold,
-              imports.flatMap(_.importers),
-              hasClassfile(_)
-            ).apply
-          )
+          dedupedIterator.map { i =>
+            if (
+              config.expandRelative || separateRelative ||
+              isFullyQualified(diagnostics)(i)
+            )
+              expand(i)
+            else i
+          }
         )
       }
       val mergedIterator =
         mergeOrExplodeImporters(diagnostics)(expandedIterator)
 
-      // Moves relative imports (when `config.expandRelative` is false) and
-      // explicitly imported implicit names into a separate order preserving
-      // group. This group will be appended after all the other groups.
+      // Moves relative imports (when requested) and explicitly imported
+      // implicit names into a trailing order-preserving group.
       //
       // See https://github.com/liancheng/scalafix-organize-imports/issues/30
       // for why implicits require special handling.
@@ -202,23 +212,32 @@ class OrganizeImports(
         otherImporters ++=
           mergeOrExplodeImporters(diagnostics)(relativeImporters.iterator)
 
-      (noImplicits, otherImporters)
+      val importersWithSortKeys = noImplicits.map { importer =>
+        val sortKey =
+          if (
+            !config.expandRelative && !separateRelative &&
+            !isFullyQualified(diagnostics)(importer)
+          )
+            expandRelative(importer)
+          else importer
+        importer -> sortKey
+      }
+
+      (importersWithSortKeys, otherImporters)
     }
 
-    // Organizes all the fully-qualified global importers.
-    val fullyQualifiedGroups: Seq[ImportGroup] =
-      groupImporters(fullyQualifiedImporters)
+    val regularGroups: Seq[ImportGroup] = groupImporters(regularImporters)
 
     val orderPreservingGroup = {
       Option(
-        otherImporters sortBy (_.importees.head.pos.start)
+        otherImporters sortBy (_.values.head.pos.start)
       ) filter (_.nonEmpty)
     }
 
     // Builds a patch that inserts the organized imports.
     val insertionPatch = insertOrganizedImports(
       imports.head.tokens.head,
-      fullyQualifiedGroups ++
+      regularGroups ++
         orderPreservingGroup.map(ImportGroup(matchers.length, _))
     )
 
@@ -242,22 +261,20 @@ class OrganizeImports(
       imports: Seq[Import]
   ): Patch =
     Patch.fromIterable {
-      imports flatMap (_.importers) flatMap { case Importer(_, importees) =>
-        val hasUsedWildcard = importees exists { i =>
-          i.is[Importee.Wildcard] && !unusedImporteePositions(i)
-        }
+      imports flatMap (_.importers) flatMap { importer =>
+        val (unused, used) = importer.values.partition(unusedImporteePositions)
+        val hasUsedWildcard = used.exists(_.is[Importee.Wildcard])
 
-        importees collect {
-          case i @ Importee.Rename(_, to)
-              if unusedImporteePositions(i) && hasUsedWildcard =>
+        unused map {
+          case i: Importee.Rename if hasUsedWildcard =>
             // Unimport the identifier instead of removing the importee since
             // unused renamed may still impact compilation by shadowing an
             // identifier.
             //
             // See https://github.com/scalacenter/scalafix/issues/614
-            Patch.replaceTree(to, "_").atomic
+            Patch.replaceTree(i.rename, "_").atomic
 
-          case i if unusedImporteePositions(i) =>
+          case i =>
             Patch.removeImportee(i).atomic
         }
       }
@@ -270,34 +287,34 @@ class OrganizeImports(
   ): Option[Importer] =
     if (!config.removeUnused) Some(importer)
     else {
-      val hasUsedWildcard = importer.importees exists { i =>
-        i.is[Importee.Wildcard] && !unusedImporteePositions(i)
+      val flagged = importer.values.map(i => (i, unusedImporteePositions(i)))
+      val hasUsedWildcard = flagged.exists { case (i, unused) =>
+        !unused && i.is[Importee.Wildcard]
       }
 
       var rewritten = false
 
-      val noUnused = importer.importees.flatMap {
-        case i @ Importee.Rename(from, _)
-            if unusedImporteePositions(i) && hasUsedWildcard =>
+      val noUnused = flagged.flatMap {
+        case (i: Importee.Rename, true) if hasUsedWildcard =>
           // Unimport the identifier instead of removing the importee since
           // unused renamed may still impact compilation by shadowing an
           // identifier.
           //
           // See https://github.com/scalacenter/scalafix/issues/614
           rewritten = true
-          Importee.Unimport(from) :: Nil
+          Importee.Unimport(i.name) :: Nil
 
-        case i if unusedImporteePositions(i) =>
+        case (_, true) =>
           rewritten = true
           Nil
 
-        case i =>
+        case (i, _) =>
           i :: Nil
       }
 
       if (!rewritten) Some(importer)
       else if (noUnused.isEmpty) None
-      else Some(importer.copy(importees = noUnused))
+      else Some(importer.withValues(noUnused))
     }
 
   private def partitionImplicits(
@@ -310,7 +327,7 @@ class OrganizeImports(
     val separateGivens = targetDialect.allowGivenUsing &&
       config.groupSeparately.contains(GroupSeparately.ByTypeGivens)
     if (separateImplicits || separateGivens) importers.foreach { importer =>
-      val (implicits, noImplicits) = importer.importees.partition {
+      val (implicits, noImplicits) = importer.values.partition {
         case i: Importee.Name =>
           separateImplicits && i.symbol.infoNoThrow.exists(_.isImplicit)
         case _: Importee.Given => separateGivens
@@ -319,8 +336,8 @@ class OrganizeImports(
       if (implicits.isEmpty) noImplicitImporters += importer
       else if (noImplicits.isEmpty) implicitImporters += importer
       else {
-        implicitImporters += importer.copy(importees = implicits)
-        noImplicitImporters += importer.copy(importees = noImplicits)
+        implicitImporters += importer.withValues(implicits)
+        noImplicitImporters += importer.withValues(noImplicits)
       }
     }
     else importers.foreach(noImplicitImporters += _)
@@ -397,14 +414,16 @@ class OrganizeImports(
     val fullyQualifiedTopQualifier =
       toFullyQualifiedRef(topQualifierOf(importer.ref).symbol)
 
-    importer.copy(
-      ref = replaceTopQualifier(importer.ref, fullyQualifiedTopQualifier)
+    importer.withRef(
+      replaceTopQualifier(importer.ref, fullyQualifiedTopQualifier)
     )
   }
 
-  private def groupImporters(importers: Seq[Importer]): Seq[ImportGroup] =
+  private def groupImporters(
+      importers: Seq[(Importer, Importer)]
+  ): Seq[ImportGroup] =
     importers
-      .groupBy(matchImportGroup) // Groups imports by importer prefix.
+      .groupBy { case (_, sortKey) => matchImportGroup(sortKey) }
       .map { case (index, grouped) =>
         ImportGroup(index, organizeImportGroup(grouped))
       }
@@ -446,7 +465,7 @@ class OrganizeImports(
     } map (x => sortImportees(coalesceImportees(x)))
 
   private def organizeImportGroup(
-      importeesSorted: Seq[Importer]
+      importers: Seq[(Importer, Importer)]
   ): Seq[Importer] = {
     def appendImportees(imps: Iterable[Importee], sb: StringBuilder): Unit = {
       val sblen = sb.length
@@ -459,7 +478,7 @@ class OrganizeImports(
     def sortSyntax(f: SortFunc)(imp: Importer): String = {
       implicit val sb = new StringBuilder
       sb.append(treeSyntax(imp.ref)).append('.')
-      f(sb, imp.isCurlyBraced, imp.importees)
+      f(sb, imp.isCurlyBraced, imp.values)
       sb.toString()
     }
     val sortSyntaxFunc: SortFunc = (sb, inBraces, imps) => {
@@ -476,7 +495,9 @@ class OrganizeImports(
       if (inBraces) sb.append('\u0002')
     }
     def sortImporters[A: Ordering](f: Importer => A) =
-      importeesSorted map (x => x -> f(x)) sortBy (_._2) map (_._1)
+      importers map { case (original, sortKey) =>
+        original -> f(sortKey)
+      } sortBy (_._2) map (_._1)
 
     config.importsOrder match {
       case ImportsOrder.Ascii =>
@@ -489,7 +510,7 @@ class OrganizeImports(
       case ImportsOrder.SymbolsFirst =>
         sortImporters(sortSyntax(symbolsSortFunc))
       case ImportsOrder.Keep =>
-        importeesSorted
+        importers.map(_._1)
     }
   }
 
@@ -501,7 +522,7 @@ class OrganizeImports(
   ): Iterator[Importer] =
     importers.toList.groupBy(i => treeSyntax(i.ref)).values.iterator.flatMap {
       case group @ ref :: rest if rest.nonEmpty =>
-        val importeeLists = group map (_.importees)
+        val importeeLists = group map (_.values)
         val hasWildcard = group exists (_.hasWildcard)
         val hasGivenAll = group exists (_.hasGivenAll)
 
@@ -530,7 +551,7 @@ class OrganizeImports(
         }.flatten
 
         val (givens, nonGivens) =
-          group.flatMap(_.importees).partition(_.is[Importee.Given])
+          group.flatMap(_.values).partition(_.is[Importee.Given])
 
         // Here we assume that a name is renamed at most once within a single source file, which is
         // true in most cases.
@@ -689,10 +710,10 @@ class OrganizeImports(
     }
 
   private def coalesceImportees(importer: Importer): Importer = {
-    val Importees(names, renames, unimports, givens, _, _) = importer.importees
+    val Importees(names, renames, unimports, givens, _, _) = importer.values
 
     config.coalesceToWildcardImportThreshold
-      .filter(importer.importees.length > _)
+      .filter(importer.values.length > _)
       // Skips if there's no `Name`s or `Given`s. `Rename`s and `Unimport`s cannot be coalesced.
       .filterNot(_ => names.isEmpty && givens.isEmpty)
       .map {
@@ -701,7 +722,7 @@ class OrganizeImports(
         case _ =>
           renames ++ unimports :+ Importee.GivenAll() :+ Importee.Wildcard()
       }
-      .map(importees => importer.copy(importees = importees))
+      .map(importer.withValues)
       .getOrElse(importer)
   }
 
@@ -711,7 +732,7 @@ class OrganizeImports(
     // The Scala language spec allows an import expression to have at most one final wildcard, which
     // can only appears in the last position.
     val (wildcards, others) =
-      importer.importees partition (i =>
+      importer.values partition (i =>
         i.is[Importee.Wildcard] || i.is[Importee.GivenAll]
       )
 
@@ -722,7 +743,7 @@ class OrganizeImports(
         Seq(others, wildcards) map sortImporteesSymbolsFirst reduce (_ ++ _)
       case IntelliJ =>
         val Importees(names, renames, unimports, givens, givenAll, wildcard) =
-          importer.importees
+          importer.values
         names.sortBy(treeSyntax) ++
           renames.sortBy(treeSyntax) ++
           unimports.sortBy(treeSyntax) ++
@@ -730,18 +751,18 @@ class OrganizeImports(
           givens.sortBy(treeSyntax) ++
           givenAll
       case Keep =>
-        importer.importees
+        importer.values
     }
 
     // Checks whether importees of the input importer are already sorted. If yes, we should return
     // the original importer to preserve the original source level formatting.
     val alreadySorted =
       config.importSelectorsOrder == Keep ||
-        (importer.importees corresponds orderedImportees) { (lhs, rhs) =>
+        (importer.values corresponds orderedImportees) { (lhs, rhs) =>
           treeSyntax(lhs) == treeSyntax(rhs)
         }
 
-    if (alreadySorted) importer else importer.copy(importees = orderedImportees)
+    if (alreadySorted) importer else importer.withValues(orderedImportees)
   }
 
   /**
@@ -822,8 +843,8 @@ class OrganizeImports(
       ig.index -> ig.imports.map { i1 =>
         val i1o = i1.originalPrototype()
         val i1p = i1o.parent.filter(_.hasComments)
-        val i2ps = i1.importees.flatMap { i2 =>
-          val i2p = i2.originalPrototype().parent.getOrElse(i1o)
+        val i2ps = i1.values.flatMap { i2 =>
+          val i2p = importerOf(i2.originalPrototype()).getOrElse(i1o)
           if (i2p eq i1o) None else i2p.parent.filter(_.hasComments)
         }
         (i1, i1p.fold(i2ps)(_ :: i2ps).distinct)
@@ -845,62 +866,73 @@ class OrganizeImports(
           if (commentsPrinted.add(pc))
             pc.values.foreach(x => sb.append(' ').append(x.syntax))
 
-        val single =
-          if (i.importees.lengthCompare(1) == 0) i.importees.head else null
+        val single = if (i.values.lengthCompare(1) == 0) i.values.head else null
 
         ps.foreach(_.begComment.foreach(appendBegComment))
         i.begComment.foreach(appendBegComment)
-        if (single != null) single.begComment.foreach(appendBegComment)
-        sb.append("import ").append(refSyntax(i.ref)).append('.')
-        if (single != null) {
-          val isCurly = single.isCurlyBraced
-          val useOuterSpace = isCurly && single
-            .originalPrototype()
-            .parent
-            .exists(_.hasSpaceInCurly)
-          if (isCurly) {
+        if (i.isUnchangedFromSource) {
+          // An already-organized wrapped import: re-emit its source text as is,
+          // leaving its layout to the formatter. Interior comments come along
+          // in the token stream; comments around the import are printed as
+          // usual, above and below this branch.
+          // Continuation lines are re-indented on insertion, like printed ones.
+          val srcIndent = " " * i.parent.fold(0)(_.pos.startColumn)
+          val srcLines = i.tokens.syntax.linesIterator
+          sb.append("import ").append(srcLines.next())
+          srcLines.foreach(l =>
+            sb.append('\n').append(l.stripPrefix(srcIndent))
+          )
+        } else {
+          if (single != null) single.begComment.foreach(appendBegComment)
+          sb.append("import ").append(refSyntax(i.ref)).append('.')
+          if (single != null) {
+            val isCurly = single.isCurlyBraced
+            val useOuterSpace = isCurly &&
+              importerOf(single.originalPrototype()).exists(_.hasSpaceInCurly)
+            if (isCurly) {
+              sb.append('{')
+              if (useOuterSpace) sb.append(' ')
+            }
+            sb.append(importeeSyntax(single))
+            if (isCurly) {
+              if (useOuterSpace) sb.append(' ')
+              sb.append('}')
+            }
+            single.endComment.foreach(appendEndComment)
+          } else {
+            val lines = i.values.iterator.map(_.pos.startLine).filter(_ >= 0)
+            val isMultiline = lines.hasNext && {
+              val line = lines.next()
+              lines.exists(_ != line)
+            }
+            val origImporters = i.values
+              .flatMap(x => importerOf(x.originalPrototype()))
+              .distinct
+            val useOuterSpace =
+              !isMultiline && origImporters.exists(_.hasSpaceInCurly)
+            // Preserve a trailing comma if the (single) source importer had one.
+            val trailingComma = isMultiline && (origImporters match {
+              case Seq(origImporter: Importer) => origImporter.hasTrailingComma
+              case _ => false
+            })
             sb.append('{')
-            if (useOuterSpace) sb.append(' ')
-          }
-          sb.append(treeSyntax(single))
-          if (isCurly) {
-            if (useOuterSpace) sb.append(' ')
+            val sep = if (isMultiline) "\n  " else " "
+            if (isMultiline) sb.append(sep)
+            else if (useOuterSpace) sb.append(' ')
+            val sblen = sb.length
+            i.values.foreach { i2 =>
+              if (sb.length > sblen) sb.append(',').append(sep)
+              val proto = i2.originalPrototype()
+              proto.begComment.foreach(appendBegComment)
+              sb.append(importeeSyntax(i2))
+              proto.endComment.foreach(appendEndComment)
+            }
+            if (isMultiline) {
+              if (trailingComma) sb.append(',')
+              sb.append('\n')
+            } else if (useOuterSpace) sb.append(' ')
             sb.append('}')
           }
-          single.endComment.foreach(appendEndComment)
-        } else {
-          val lines = i.importees.iterator.map(_.pos.startLine).filter(_ >= 0)
-          val isMultiline = lines.hasNext && {
-            val line = lines.next()
-            lines.exists(_ != line)
-          }
-          val origImporters = i.importees
-            .flatMap(_.originalPrototype().parent)
-            .distinct
-          val useOuterSpace =
-            !isMultiline && origImporters.exists(_.hasSpaceInCurly)
-          // Preserve a trailing comma if the (single) source importer had one.
-          val trailingComma = isMultiline && (origImporters match {
-            case Seq(origImporter: Importer) => origImporter.hasTrailingComma
-            case _ => false
-          })
-          sb.append('{')
-          val sep = if (isMultiline) "\n  " else " "
-          if (isMultiline) sb.append(sep)
-          else if (useOuterSpace) sb.append(' ')
-          val sblen = sb.length
-          i.importees.foreach { i2 =>
-            if (sb.length > sblen) sb.append(',').append(sep)
-            val proto = i2.originalPrototype()
-            proto.begComment.foreach(appendBegComment)
-            sb.append(treeSyntax(i2))
-            proto.endComment.foreach(appendEndComment)
-          }
-          if (isMultiline) {
-            if (trailingComma) sb.append(',')
-            sb.append('\n')
-          } else if (useOuterSpace) sb.append(' ')
-          sb.append('}')
         }
         i.endComment.foreach(appendEndComment)
         ps.foreach(_.endComment.foreach(appendEndComment))
@@ -1021,12 +1053,6 @@ object OrganizeImports {
     }
   }
 
-  private def positionOf(importee: Importee): Position =
-    importee match {
-      case Importee.Rename(from, _) => from.pos
-      case _ => importee.pos
-    }
-
   @tailrec private def collectImports(
       stats: List[Stat]
   ): (Seq[Import], Seq[Import]) = stats match {
@@ -1090,37 +1116,33 @@ object OrganizeImports {
   private def explodeImportees(
       importers: Iterator[Importer]
   ): Iterator[Importer] =
-    importers flatMap {
-      case importer @ Importer(_, _ :: Nil) =>
-        // If the importer has exactly one importee, returns it as is to preserve the original
-        // source level formatting.
-        importer :: Nil
+    importers flatMap { importer =>
+      importer.values match {
+        case _ :: Nil =>
+          // If the importer has exactly one importee, returns it as is to preserve the original
+          // source level formatting.
+          importer :: Nil
 
-      case importer @ Importer(
-            _,
-            Importees(names, renames, unimports, givens, givenAll, wildcard)
-          ) if givenAll.isDefined || wildcard.isDefined =>
-        // When a wildcard exists, all renames, unimports, and the wildcard must appear in the same
-        // importer, e.g.:
-        //
-        //   import p.{A => _, B => _, C => D, E, _}
-        //
-        // should be rewritten into
-        //
-        //   import p.{A => _, B => _, C => D, _}
-        //   import p.E
-        val importeesList =
-          (names ++ givens).map(
-            _ :: Nil
-          ) :+ (renames ++ unimports ++ wildcard ++ givenAll)
-        preserveOriginalImportersFormatting(
-          Seq(importer),
-          importeesList,
-          importer
-        )
+        case Importees(names, renames, unimports, givens, givenAll, wildcard)
+            if givenAll.isDefined || wildcard.isDefined =>
+          // When a wildcard exists, all renames, unimports, and the wildcard must appear in the same
+          // importer, e.g.:
+          //
+          //   import p.{A => _, B => _, C => D, E, _}
+          //
+          // should be rewritten into
+          //
+          //   import p.{A => _, B => _, C => D, _}
+          //   import p.E
+          preserveOriginalImportersFormatting(
+            Seq(importer),
+            (names ++ givens).map(_ :: Nil) :+
+              (renames ++ unimports ++ wildcard ++ givenAll),
+            importer
+          )
 
-      case importer =>
-        importer.importees map (i => importer.copy(importees = i :: Nil))
+        case importees => importees.map(importer.withValues)
+      }
     }
 
   /**
@@ -1137,7 +1159,7 @@ object OrganizeImports {
     val importerSyntaxMap = importers.map { i => treeSyntax(i) -> i }.toMap
 
     newImporteeLists filter (_.nonEmpty) map { importees =>
-      val newImporter = refImporter.copy(importees = importees)
+      val newImporter = refImporter.withValues(importees)
       importerSyntaxMap.getOrElse(treeSyntax(newImporter), newImporter)
     }
   }
@@ -1192,27 +1214,45 @@ object OrganizeImports {
     }
   }
 
-  class UnusedImporteePositions(implicit doc: SemanticDocument) {
-    private val positions: Seq[Position] =
-      doc.diagnostics.toSeq.collect {
-        // Scala2 says "Unused import" while Scala3 says "unused import"
-        case d if d.message.toLowerCase == "unused import" => d.position
-      }
+  class UnusedImporteePositions(diagnostics: Iterator[Diagnostic])
+      extends (Importee => Boolean) {
+    def this()(implicit doc: SemanticDocument) = this(doc.diagnostics)
 
-    /** Returns true if the importee was marked as unused by the compiler */
-    def apply(importee: Importee): Boolean = {
-      // positionOf returns the position of `bar` for `import foo.{bar => baz}`
-      // this position matches with the diagnostics from Scala2, but Scala3
-      // diagnostics has a position for `bar => baz`, which doesn't match
-      // with the return value of `positionOf`.
-      // We could adjust the behavior of `positionOf` based on Scala version,
-      // but this implementation just checking the unusedImporteePosition
-      // includes the importee pos, for simplicity.
-      val pos = positionOf(importee)
-      positions.exists { unused =>
-        unused.start <= pos.start && pos.end <= unused.end
+    private val lengthAt = mutable.LongMap.empty[Int] // start -> length
+    diagnostics.foreach { d =>
+      // Scala2 says "Unused import" while Scala3 says "unused import"
+      if (d.message.toLowerCase == "unused import") {
+        val pos = d.position
+        val beg = pos.start
+        val len = pos.end - beg
+        if (lengthAt.getOrElse(beg, -1) < len) lengthAt(beg) = len
       }
     }
+
+    private def isUnusedAt(tree: Tree, end: Int): Boolean = {
+      val beg = tree.pos.start
+      lengthAt.getOrElse(beg, -1) >= end - beg
+    }
+
+    def isEmpty: Boolean = lengthAt.isEmpty
+
+    /** Returns true if the importee was marked as unused by the compiler */
+    def apply(importee: Importee): Boolean =
+      lengthAt.contains(importee.pos.start) ||
+        // an older scalac 2.12 reports an unused `*` at its clause, or from `import`
+        lengthAt.nonEmpty && {
+          val end = importee.pos.end
+          importee.parent match {
+            case Some(p) =>
+              isUnusedAt(p, end) || {
+                p.parent match {
+                  case Some(pp) => isUnusedAt(pp, end)
+                  case _ => false
+                }
+              }
+            case _ => false
+          }
+        }
   }
 
   /**
@@ -1283,7 +1323,7 @@ object OrganizeImports {
      */
     private val wildcardPrefixes: List[Symbol] =
       importers.iterator
-        .filter(_.importees.exists(_.is[Importee.Wildcard]))
+        .filter(_.values.exists(_.is[Importee.Wildcard]))
         .map(_.ref.symbol)
         .filter(_.isGlobal)
         .toList
@@ -1804,7 +1844,7 @@ object OrganizeImports {
             importer // provides implicits -> leave as-is
           case Some(owners) =>
             val Importees(names, renames, _, givens, givenAll, _) =
-              importer.importees
+              importer.values
             val alreadyImported =
               (names.iterator.map(_.name.value) ++
                 renames.iterator.map { case Importee.Rename(from, _) =>
@@ -1848,7 +1888,7 @@ object OrganizeImports {
             )
               importer
             else
-              importer.copy(importees =
+              importer.withValues(
                 names ++ renames ++ givens ++
                   expanded
                     .map(name => Importee.Name(Name.Indeterminate(name))) ++
@@ -1872,22 +1912,72 @@ object OrganizeImports {
       Try(symbol.info).toOption.flatten
   }
 
-  @inline
+  /**
+   * Emits an importer ref segment by segment: only leaf names can be taken from
+   * the source, so inter-segment trivia (`a . b`, a ref wrapped over several
+   * lines) can never leak into the output.
+   */
   private def refSyntax(ref: Term)(implicit dialect: Dialect): String =
     ref match {
-      case Term.Select(qual, name) if !name.pos.isEmpty =>
-        refSyntax(qual) + "." + name.pos.text
-      case _ if !ref.pos.isEmpty =>
-        ref.pos.text
-      case Term.Select(qual, name) =>
-        refSyntax(qual) + "." + treeSyntax(name)
-      case _ =>
-        treeSyntax(ref)
+      case t: Term.Name => nameSyntax(t)
+      case Term.Select(qual, name) => refSyntax(qual) + "." + nameSyntax(name)
+      case _ => treeSyntax(ref)
     }
 
-  @inline
+  /**
+   * Canonical, dialect-normalized syntax. Use for comparison keys ONLY (dedup,
+   * grouping, sorting): two importers/importees that mean the same thing must
+   * produce the same key regardless of how they were spelled in the source, so
+   * ordering here deliberately follows the dialect-normalized spelling rather
+   * than e.g. an author's backticks (see `refSyntax`/`importeeSyntax` for
+   * output, and https://github.com/scalacenter/scalafix/pull/2500 for why these
+   * two must not be conflated).
+   */
   private def treeSyntax(tree: Tree)(implicit dialect: Dialect): String =
     tree.reprint()
+
+  /**
+   * Emits a leaf `Name` as it was spelled in the source, so that backquotes
+   * around identifiers the target dialect does not consider keywords are not
+   * dropped (soft keywords, e.g. `` `export` ``,
+   * https://github.com/scalacenter/scalafix/issues/2480).
+   *
+   * NB: always reads the name's own position, never `originalPrototype()` --
+   * the latter would resurrect pre-rewrite text for a node produced by
+   * `copy(field = ...)` (e.g. `expandRelative`'s `replaceTopQualifier`).
+   */
+  private def nameSyntax(name: Name)(implicit dialect: Dialect): String =
+    name.pos match {
+      case p: Position.Range => p.text
+      case _ => treeSyntax(name)
+    }
+
+  private def typeSyntax(tpe: Type)(implicit dialect: Dialect): String =
+    tpe match {
+      case t: Type.Name => nameSyntax(t)
+      case Type.Select(qual, name) => refSyntax(qual) + "." + nameSyntax(name)
+      case _ => treeSyntax(tpe) // Type.Apply, Type.Project, ...
+    }
+
+  /**
+   * Emits an importee: leaf names come from the source, every connective token
+   * (`=>` vs `as`, `given`) is produced for the target dialect, so a dialect
+   * migration keeps the source spelling of the names it moves. Separators match
+   * the pretty-printer's, so output is unchanged for unescaped names.
+   */
+  private def importeeSyntax(importee: Importee)(implicit
+      dialect: Dialect
+  ): String = {
+    def arrow = if (dialect.allowAsForImportRename) "as" else "=>"
+    importee match {
+      case Importee.Name(name) => nameSyntax(name)
+      case Importee.Rename(name, rename) =>
+        s"${nameSyntax(name)} $arrow ${nameSyntax(rename)}"
+      case Importee.Unimport(name) => s"${nameSyntax(name)} $arrow _"
+      case Importee.Given(tpe) => "given " + typeSyntax(tpe)
+      case _ => treeSyntax(importee) // Wildcard, GivenAll
+    }
+  }
 
   implicit private class ImporteeExtension(val importee: Importee)
       extends AnyVal {
@@ -1907,8 +1997,8 @@ object OrganizeImports {
      * Checks whether the `Importer` should be curly-braced when pretty-printed.
      */
     def isCurlyBraced(implicit dialect: Dialect): Boolean =
-      importer.importees.lengthCompare(1) != 0 ||
-        importer.importees.head.isCurlyBraced
+      importer.values.lengthCompare(1) != 0 ||
+        importer.values.head.isCurlyBraced
 
     /**
      * Returns an `Importer` with all the `Importee`s that are selected from the
@@ -1918,31 +2008,31 @@ object OrganizeImports {
      * selected, returns a `None`.
      */
     def filterImportees(f: Importee => Boolean): Option[Importer] = {
-      val filtered = importer.importees filter f
-      if (filtered.length == importer.importees.length) Some(importer)
+      val filtered = importer.values filter f
+      if (filtered.length == importer.values.length) Some(importer)
       else if (filtered.isEmpty) None
-      else Some(importer.copy(importees = filtered))
+      else Some(importer.withValues(filtered))
     }
 
     /** Returns true if the `Importer` contains a standalone wildcard. */
     def hasWildcard: Boolean =
-      importer.importees.exists(_.is[Importee.Wildcard]) &&
-        !importer.importees.exists(_.is[Importee.Unimport])
+      importer.values.exists(_.is[Importee.Wildcard]) &&
+        !importer.values.exists(_.is[Importee.Unimport])
 
     /** Returns true if the `Importer` contains a standalone given wildcard. */
     def hasGivenAll: Boolean =
-      importer.importees.exists(_.is[Importee.GivenAll]) &&
-        !importer.importees.exists(_.is[Importee.Unimport])
+      importer.values.exists(_.is[Importee.GivenAll]) &&
+        !importer.values.exists(_.is[Importee.Unimport])
 
     def hasSpaceInCurly: Boolean = {
       def lspace: Boolean = {
-        val tokens = importer.importees.head.tokens
+        val tokens = importer.values.head.tokens
         val idx = tokens.rskipWideIf(_.is[Token.HTrivia], -1)
         idx < -1 &&
         tokens.getWideOpt(idx).exists(_.is[Token.LeftBrace])
       }
       def rspace: Boolean = {
-        val tokens = importer.importees.last.tokens
+        val tokens = importer.values.last.tokens
         val idx = tokens.skipWideIf(_.is[Token.HTrivia], tokens.length)
         idx > tokens.length &&
         tokens.getWideOpt(idx).exists(_.is[Token.RightBrace])
@@ -1951,19 +2041,46 @@ object OrganizeImports {
     }
 
     def hasTrailingComma: Boolean = {
-      val tokens = importer.importees.last.tokens
+      val tokens = importer.values.last.tokens
       // Skip trivia between the last importee and the next token.
       val idx = tokens.skipWideIf(_.is[Token.HTrivia], tokens.length)
       tokens.getWideOpt(idx).exists(_.is[Token.Comma])
     }
 
-  }
+    def spansMultipleLines: Boolean =
+      importer.pos.startLine != importer.pos.endLine
 
-  implicit private class TreeExtension(val tree: Tree) extends AnyVal {
-    def hasSpaceInCurly: Boolean = tree match {
-      case i: Importer => i.hasSpaceInCurly
-      case _ => false
-    }
+    /**
+     * Would pretty-printing under `dialect` rewrite `=>` to `as` or `_` to `*`?
+     */
+    def needsDialectRewrite(implicit dialect: Dialect): Boolean =
+      importer.values.exists {
+        case i: Importee.Wildcard =>
+          i.tokens.exists(_.is[Token.Underscore]) ==
+            dialect.allowStarWildcardImport
+        case i @ (_: Importee.Rename | _: Importee.Unimport) =>
+          i.tokens.exists(_.is[Token.RightArrow]) ==
+            dialect.allowAsForImportRename
+        case _ => false
+      }
+
+    /**
+     * Checks whether this `Importer` can be re-emitted verbatim from its own
+     * source text, so its layout (indentation, alignment, trailing comma) is
+     * left to the formatter rather than re-flowed by this rule.
+     *
+     * The signal is position presence: a node the pipeline rewrote is a
+     * `copy()` and carries no position (same invariant `nameSyntax` relies on),
+     * so an `Importer` that still has its parsed `Position.Range` was not
+     * restructured -- same qualifier, same importees, same order. Only wrapped
+     * imports qualify: single-line ones are still normalized (`import a.{ B }`
+     * -> `import a.B`), and one needing a dialect migration is being rewritten.
+     */
+    def isUnchangedFromSource(implicit dialect: Dialect): Boolean =
+      importer.pos.isInstanceOf[Position.Range] &&
+        importer.spansMultipleLines &&
+        !importer.needsDialectRewrite
+
   }
 
 }

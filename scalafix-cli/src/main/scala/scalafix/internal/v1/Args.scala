@@ -71,6 +71,11 @@ case class Args(
     @Description("Print fixed output to stdout instead of writing in-place.")
     stdout: Boolean = false,
     @Description(
+      "Report linter errors and how many files would be fixed by a subsequent run. " +
+        "Unlike --check, auto-fixable violations alone do not fail the run."
+    )
+    dryRun: Boolean = false,
+    @Description(
       "If set, only apply scalafix to added and edited files in git diff against the master branch."
     )
     diff: Boolean = false,
@@ -108,6 +113,7 @@ case class Args(
         "Dependencies are required by rules like ExplicitResultTypes, but the dependencies do not " +
         "need to be compiled with semanticdb-scalac."
     )
+    @Repeated
     classpath: Classpath = Classpath(Nil),
     @Description(
       "Absolute path passed to semanticdb with -P:semanticdb:sourceroot:<path>. " +
@@ -163,6 +169,7 @@ case class Args(
     @Description(
       "Additional classpath for compiling and classloading custom rules, as a list of filesystem paths, separated by ':' on Unix or ';' on Windows."
     )
+    @Repeated
     toolClasspath: URLClassLoader = ClasspathOps.thisClassLoader,
     @Hidden
     @Description(
@@ -478,12 +485,11 @@ object Args extends TPrintImplicits {
   def decoder(base: Args): ConfDecoder[Args] = {
     implicit val cwd = base.cwd
     implicit val classpathDecoder: ConfDecoder[Classpath] =
-      ConfDecoder.stringConfDecoder.map { cp =>
+      ConfDecoder[List[String]].map { cps =>
         Classpath(
-          cp.split(File.pathSeparator)
-            .iterator
+          cps
+            .flatMap(_.split(File.pathSeparator))
             .map(path => AbsolutePath(path))
-            .toList
         )
       }
     @nowarn

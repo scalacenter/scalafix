@@ -4,6 +4,7 @@ import scala.annotation.tailrec
 
 import scala.meta._
 
+import scalafix.internal.util.ImporterOps._
 import scalafix.internal.util.SymbolOps
 import scalafix.internal.util.SymbolOps.Root
 import scalafix.internal.util.SymbolOps.SignatureName
@@ -43,12 +44,22 @@ object ReplaceSymbolOps {
     // will be removed and should not count as collisions
     globalImports.flatMap { importStat =>
       importStat.importers.flatMap { importer =>
-        importer.importees.collect {
+        importer.values.collect {
           case Importee.Name(name) if !isMoved(name) => name.value
           case Importee.Rename(_, rename) => rename.value
         }
       }
     }.toSet
+  }
+
+  @tailrec
+  private def getName(sym: Symbol): String = sym match {
+    case sym: Symbol.Global =>
+      val sig = sym.signature
+      val sigName = sig.name
+      val isPkgObj = sig.isInstanceOf[Signature.Term] && sigName == "package"
+      if (isPkgObj) getName(sym.owner) else sigName
+    case _ => null
   }
 
   def naiveMoveSymbolPatch(
@@ -111,22 +122,24 @@ object ReplaceSymbolOps {
     }
     object Move {
       def unapply(name: Name): Option[Symbol.Global] = {
-        val result = name.symbol.iterator
-          .flatMap {
-            case Symbol.Multi(syms) => syms
-            case els => els :: Nil
+        def isSetter(sn: String): Boolean = // `x_=` is written `x` in `x = 1`
+          (sn.length == name.value.length + 2) && sn.endsWith("_=")
+        val syms = name.symbol match {
+          case Some(Symbol.Multi(syms)) => syms
+          case Some(sym) => sym :: Nil
+          case _ => Nil
+        }
+        val iter = syms.iterator.flatMap { sym =>
+          val symName = getName(sym)
+          if ((null eq symName) || !symName.startsWith(name.value)) None
+          else if (symName.length == name.value.length) Moved.unapply(sym)
+          else if (isSetter(symName)) Moved.unapply(sym).map { out =>
+            val outName = out.signature.name.stripSuffix("_=")
+            Symbol.Global(out.owner, Signature.Term(outName))
           }
-          .collectFirst { case Moved(out) =>
-            out
-          }
-        result
-      }
-    }
-    object Identifier {
-      def unapply(tree: Tree): Option[(Name, Symbol)] = tree match {
-        case n: Name => n.symbol.map(s => n -> s)
-        case Init.Initial(n: Name, _, _) => n.symbol.map(s => n -> s)
-        case _ => None
+          else None
+        }
+        if (iter.isEmpty) None else Some(iter.next())
       }
     }
     val patches = ctx.tree.collect { case n @ Move(to) =>
@@ -139,29 +152,23 @@ object ReplaceSymbolOps {
         case Some(i @ Importee.Name(_)) =>
           ctx.removeImportee(i)
         case Some(i @ Importee.Rename(name, rename)) =>
-          i.parent match {
-            case Some(Importer(ref, `i` :: Nil)) =>
-              Patch.replaceTree(ref, SymbolOps.toTermRef(to.owner).syntax) +
-                Patch.replaceTree(name, to.signature.name)
-            case Some(Importer(_, _)) =>
-              Patch.removeImportee(i) +
-                Patch.addGlobalImport(
-                  Importer(
-                    SymbolOps.toTermRef(to.owner),
-                    List(
-                      Importee.Rename(Term.Name(to.signature.name), rename)
-                    )
-                  )
-                )
+          importerOf(i) match {
+            case Some(importer) =>
+              val ref = SymbolOps.toTermRef(to.owner)
+              if (importer.values.lengthCompare(1) == 0)
+                Patch.replaceTree(importer.ref, ref.syntax) +
+                  Patch.replaceTree(name, to.signature.name)
+              else {
+                val imp = Importee.Rename(Term.Name(to.signature.name), rename)
+                Patch.removeImportee(i) +
+                  Patch.addGlobalImport(ref.importer(imp))
+              }
             case _ => Patch.empty
           }
         case Some(parent @ Select(_, `n`)) if isSelected =>
           val (patch, imp) =
             loop(parent, to, isImport = n.parents.exists(_.is[Import]))
           ctx.addGlobalImport(imp) + patch
-        case Some(Identifier(parent, Symbol.Global(_, sig)))
-            if sig.name != parent.value =>
-          Patch.empty // do nothing because it was a renamed symbol
         case Some(_) =>
           lazy val mayCauseCollision =
             globalImportedNames.contains(to.signature.name)

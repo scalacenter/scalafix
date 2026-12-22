@@ -51,6 +51,7 @@ class ScalafixSuite extends AnyFunSuite {
     assert(api.scala37() == Versions.scala37)
     assert(api.scala38() == Versions.scala38)
     assert(api.scala39() == Versions.scala39)
+    assert(api.scala310() == Versions.scala310)
     assert(api.scala3LTS() == Versions.scala3LTS)
     assert(api.scala3Next() == Versions.scala3Next)
     assert(
@@ -75,14 +76,12 @@ class ScalafixSuite extends AnyFunSuite {
   }
 
   test("classload Scala 2.12 with full version") {
-    if (jdk >= 25) cancel("Scala 2.12 is not yet supported on JDK25+")
     val scalafixAPI =
       Scalafix.fetchAndClassloadInstance("2.12.20", repositories)
     assert(scalafixAPI.scalaVersion() == Versions.scala212)
   }
 
   test("classload Scala 2.12 with major.minor version") {
-    if (jdk >= 25) cancel("Scala 2.12 is not yet supported on JDK25+")
     val scalafixAPI = Scalafix.fetchAndClassloadInstance("2.12", repositories)
     assert(scalafixAPI.scalaVersion() == Versions.scala212)
   }
@@ -124,19 +123,26 @@ class ScalafixSuite extends AnyFunSuite {
   }
 
   test("classload Scala 3.9 with full version") {
-    if (jdk < 17) cancel("Scala 3.8+ requires JDK17+")
     val scalafixAPI = Scalafix.fetchAndClassloadInstance("3.9.0", repositories)
     assert(scalafixAPI.scalaVersion() == Versions.scala39)
   }
 
   test("classload Scala 3.9 with major.minor version") {
-    if (jdk < 17) cancel("Scala 3.8+ requires JDK17+")
     val scalafixAPI = Scalafix.fetchAndClassloadInstance("3.9", repositories)
     assert(scalafixAPI.scalaVersion() == Versions.scala39)
   }
 
+  test("classload Scala 3.10 with full version") {
+    val scalafixAPI = Scalafix.fetchAndClassloadInstance("3.10.0", repositories)
+    assert(scalafixAPI.scalaVersion() == Versions.scala310)
+  }
+
+  test("classload Scala 3.10 with major.minor version") {
+    val scalafixAPI = Scalafix.fetchAndClassloadInstance("3.10", repositories)
+    assert(scalafixAPI.scalaVersion() == Versions.scala310)
+  }
+
   test("classload Scala 3 Next with major version") {
-    if (jdk < 17) cancel("Scala 3.8+ requires JDK17+")
     val scalafixAPI = Scalafix.fetchAndClassloadInstance("3", repositories)
     assert(scalafixAPI.scalaVersion() == Versions.scala3Next)
   }

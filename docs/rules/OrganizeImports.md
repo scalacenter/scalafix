@@ -445,7 +445,7 @@ the inverse of
 > -   A **relative** wildcard import is expanded only in combination with
 >     `expandRelative = true`, which first rewrites its prefix to a
 >     fully-qualified one; with `expandRelative = false` relative imports are
->     kept as-is in the trailing order-preserving group and never expanded.
+>     never expanded.
 > -   A wildcard combined with an unimport (e.g. `import p.{X => _, _}`) is
 >     never expanded, so its hiding semantics are preserved.
 > 
@@ -773,8 +773,8 @@ same group and sorted by the order defined by the
 > order-preserving import group may appear after all the configured import
 > groups when:
 > 
-> 1.  The `expandRelative` option is set to `false` and there are relative
->     imports.
+> 1.  The `expandRelative` option is set to `false`, `groupSeparately`
+>     contains `Relative` (the default), and there are relative imports.
 > 
 > 2.  The `groupSeparately` parameter is set, and there are
 >     [matching imports](#groupseparately).
@@ -951,7 +951,7 @@ import control.NonFatal
 ```conf
 OrganizeImports {
   groups = ["re:javax?\\.", "scala.", "*"]
-  groupSeparately = [ByNameImplicits]
+  groupSeparately = [Relative, ByNameImplicits]
 }
 ```
 
@@ -1066,7 +1066,7 @@ import scala.concurrent.ExecutionContext
 -----------------
 
 This parameter places matching imports in a trailing order-preserving import
-group, together with relative imports, if any (see the [trailing
+group (see the [trailing
 order-preserving import group](OrganizeImports.md#groups) section for more
 details).
 
@@ -1074,6 +1074,47 @@ details).
 
 This parameter accepts a list of zero or more values
 described below.
+
+#### `Relative`
+
+When [`expandRelative`](#expandrelative) is `false`, place relative imports
+in the trailing order-preserving group. This is enabled by default because a
+relative import can depend on a preceding import.
+
+Omit `Relative` to place relative imports in groups matched by their resolved,
+fully qualified references, and sort them according to `importsOrder`. Their
+original relative spelling is retained in the output. For example, this
+configuration puts both imports in the same group without adding a blank
+line:
+
+```conf
+OrganizeImports {
+  expandRelative = false
+  groupSeparately = [ByTypeGivens]
+  groups = ["org.apache.pekko", "*"]
+}
+```
+
+```scala
+import org.apache.pekko
+import pekko.annotation.ApiMayChange
+```
+
+> However, omitting `Relative` is unsafe unless your group and sorting
+> configuration preserves the ordering dependencies between imports. The
+> resolved reference is used to choose a group and sort relative imports; it
+> does not make a relative import independent of the imports needed to resolve
+> its qualifier. For example, with
+> `groups = ["org.apache.pekko.annotation.", "*"]`,
+> `import pekko.annotation.ApiMayChange` is placed in the first group, ahead of
+> the prerequisite `import org.apache.pekko` in the wildcard group. The
+> resulting order fails to compile.
+
+**Migration note**: `Relative` was introduced in v0.14.10 as a way to opt out
+from the historical behavior. As a result, configuration files crafted before
+should add it explicitly to preserve the (safe) behavior. For example, change
+`groupSeparately = [ByNameImplicits, ByTypeGivens]` to
+`groupSeparately = [Relative, ByNameImplicits, ByTypeGivens]`.
 
 #### `ByNameImplicits`
 
@@ -1173,11 +1214,11 @@ come from any package `P` that must be imported earlier. This matters because:
 
 ### Default value
 
-`[ByTypeGivens]`
+`[Relative, ByTypeGivens]`
 
-This value is enabled by default because by-type given imports are more likely
-to produce invalid code when reorganized. When no such imports are present, the
-option has no effect.
+These values are enabled by default because relative imports and by-type given
+imports can depend on preceding imports. When no such imports are present, the
+options have no effect.
 
 ### Examples
 
@@ -1476,7 +1517,7 @@ OrganizeImports {
   coalesceToWildcardImportThreshold = null
   expandRelative = false
   expandWildcardImportThreshold = null
-  groupSeparately = []
+  groupSeparately = [Relative, ByTypeGivens]
   groupedImports = Explode
   groups = [
     "*"
@@ -1506,7 +1547,7 @@ OrganizeImports {
   coalesceToWildcardImportThreshold = 5
   expandRelative = false
   expandWildcardImportThreshold = null
-  groupSeparately = []
+  groupSeparately = [Relative, ByTypeGivens]
   groupedImports = Merge
   groups = [
     "*"
@@ -1727,4 +1768,3 @@ import scala.collection.immutable.{List => L}
 import scala.collection.mutable.Map
 import scala.collection.mutable.{Buffer => _, Seq => S, _}
 ```
-

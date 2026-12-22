@@ -5,35 +5,35 @@ import scala.language.implicitConversions
 /* scalafmt: { maxColumn = 140 }*/
 
 object Dependencies {
-  // upon bump, remove JDK25 exclusion in cliScalaVersions & in ScalafixSuite
   val scala212 = sys.props.getOrElse("scala212.nightly", "2.12.21")
   val scala213 = sys.props.getOrElse("scala213.nightly", "2.13.18")
-  val scala33 = "3.3.8"
+  val scala33 = "3.3.9"
   val scala35 = "3.5.2"
   val scala36 = "3.6.4"
   val scala37 = "3.7.4"
   val scala38 = "3.8.4"
   val scala39 = "3.9.0"
+  val scala310 = "3.10.1"
   val scala3LTS = scala39
-  val scala3Next = sys.props.getOrElse("scala3.nightly", scala39)
+  val scala3Next = sys.props.getOrElse("scala3.nightly", scala310)
 
   val scala2Versions = Seq(scala212, scala213)
-  val scala3Versions = Seq(scala33, scala35, scala36, scala37, scala38, scala39)
+  val scala3Versions = Seq(scala33, scala35, scala36, scala37, scala38, scala39, scala310)
 
   val bijectionCoreV = "0.9.8"
   val collectionCompatV = "2.14.0"
   val coursierV = "2.1.24"
-  val coursierInterfaceV = "1.0.28"
+  val coursierInterfaceV = "1.0.30"
   val commontTextV = "1.15.0"
   val googleDiffV = "1.3.0"
   val jgitV = "5.13.5.202508271544-r"
-  val metaconfigV = "0.18.7"
+  val metaconfigV = "0.18.8"
   val nailgunV = "0.9.1"
-  val scalaXmlV = "2.4.0"
-  val scalametaV = "4.17.3"
+  val scalaXmlV = "2.5.0"
+  val scalametaV = "4.17.4"
   val scalatagsV = "0.13.1"
   val scalatestV = "3.2.20"
-  val munitV = "1.3.5"
+  val munitV = "1.3.6"
 
   val orgScalaCenter = "ch.epfl.scala"
   val orgScalameta = "org.scalameta"
@@ -44,7 +44,7 @@ object Dependencies {
   val bijectionCore = "com.twitter" %% "bijection-core" % bijectionCoreV
   val collectionCompat = orgScalaLangMod %% "scala-collection-compat" % collectionCompatV
   val commonText = "org.apache.commons" % "commons-text" % commontTextV
-  val coursierFor3Use2_13 = "io.get-coursier" %% "coursier" % coursierV cross CrossVersion.for3Use2_13
+  val coursierFor3Use2_13 = ("io.get-coursier" %% "coursier" % coursierV).cross(CrossVersion.for3Use2_13)
   val coursierInterfaces = "io.get-coursier" % "interface" % coursierInterfaceV
   val googleDiff = "com.googlecode.java-diff-utils" % "diffutils" % googleDiffV
   val jgit = "org.eclipse.jgit" % "org.eclipse.jgit" % jgitV
@@ -52,14 +52,14 @@ object Dependencies {
   val metacp = orgScalameta %% "metacp" % scalametaV
   val nailgunServer = "com.martiansoftware" % "nailgun-server" % nailgunV
   val scalaXml = orgScalaLangMod %% "scala-xml" % scalaXmlV
-  val scalametaFor3Use2_13 = orgScalameta %% "scalameta" % scalametaV cross CrossVersion.for3Use2_13
-  val scalametaTeskitFor3Use2_13 = orgScalameta %% "testkit" % scalametaV cross CrossVersion.for3Use2_13
+  val scalameta = orgScalameta %% "scalameta" % scalametaV
+  val scalametaTeskitFor3Use2_13 = (orgScalameta %% "testkit" % scalametaV).cross(CrossVersion.for3Use2_13)
   val scalatags = orgLiHaoYi %% "scalatags" % scalatagsV
   val scalatest = "org.scalatest" %% "scalatest" % scalatestV
   val munit = orgScalameta %% "munit" % munitV
-  val semanticdbScalac = orgScalameta % "semanticdb-scalac" % scalametaV cross CrossVersion.full
-  val semanticdbScalacCore = orgScalameta % "semanticdb-scalac-core" % scalametaV cross CrossVersion.full
-  val semanticdbSharedFor3Use2_13 = orgScalameta % "semanticdb-shared" % scalametaV cross CrossVersion.for3Use2_13
+  val semanticdbScalac = (orgScalameta % "semanticdb-scalac" % scalametaV).cross(CrossVersion.full)
+  val semanticdbScalacCore = (orgScalameta % "semanticdb-scalac-core" % scalametaV).cross(CrossVersion.full)
+  val semanticdbShared = orgScalameta %% "semanticdb-shared" % scalametaV
 
   // scala-steward:off
 
