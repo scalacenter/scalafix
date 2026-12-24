@@ -2,8 +2,12 @@ package scalafix.tests.core
 
 import java.nio.file.Paths
 
+import scala.meta.Name
 import scala.meta.Source
 import scala.meta.Tree
+import scala.meta.XtensionCollectionLikeUI
+import scala.meta.XtensionDialectApply
+import scala.meta.XtensionParseDialectInput
 import scala.meta.XtensionParseInputLike
 import scala.meta.inputs.Input
 import scala.meta.parsers.Parse
@@ -19,7 +23,9 @@ import scalafix.internal.v1.LazyValue
 import scalafix.patch.Patch
 import scalafix.rule.RuleName
 import scalafix.v0.SemanticdbIndex
+import scalafix.v1.Diagnostic
 import scalafix.v1.SyntacticDocument
+import scalafix.v1.XtensionSeqPatch
 
 class EscapeHatchSuite extends AnyFunSuite {
 
@@ -179,6 +185,44 @@ class EscapeHatchSuite extends AnyFunSuite {
     val (input, tree) = params(noEscapes)
     val hatch = EscapeHatch(input, tree, diff)
     assert(!hatch.isEmpty)
+  }
+
+  test("'scalafix:ok' should only apply to the last statement (#2101)") {
+    val input = Input.String(
+      """|type A[X] = X match
+        |  case foo => // reported
+        |    foo // scalafix:ok
+        |
+        |val b = bar { (x: foo) ?=> // reported
+        |  foo // scalafix:ok
+        |}
+        |
+        |val c = bar { [X <: foo] => (x: X) => // reported
+        |  foo // scalafix:ok
+        |}
+        |
+        |val d = bar: (x: foo) => // reported
+        |  foo // scalafix:ok
+        |""".stripMargin
+    )
+    val tree: Source =
+      scala.meta.dialects.Scala3(input).parse[Source].get
+    val doc = SyntacticDocument(
+      input,
+      LazyValue.now(tree),
+      EmptyDiff,
+      ScalafixConfig.default
+    )
+    implicit val ctx = new LegacyRuleCtx(doc)
+    implicit val idx = SemanticdbIndex.empty
+    val lints = tree.collect { case t @ Name("foo") =>
+      Patch.lint(Diagnostic("foo", "don't use foo", t.pos))
+    }
+    val hatch = EscapeHatch(input, LazyValue.now(tree), EmptyDiff)
+    val (_, diagnostics) =
+      hatch.filter(Map(RuleName("NoFoo") -> lints.asPatch))
+
+    assert(diagnostics.map(_.position.startLine) == List(1, 4, 8, 12))
   }
 
   private def params(
