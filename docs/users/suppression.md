@@ -89,6 +89,15 @@ The `scalafix:ok` comment can also appear before an expression like this
 List(1, "")
 ```
 
+At the end of a `case` or a lambda argument, the comment only applies to the
+last statement
+
+```scala
+List(1, 2).foreach { x =>
+  println(x) // scalafix:ok
+}
+```
+
 The benefit of `scalafix:ok` comments is that the suppression is automatically
 enabled only for the range of the expression. There is no need for a separate
 `scalafix:off`.

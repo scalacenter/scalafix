@@ -428,9 +428,22 @@ object EscapeHatch {
         rulesToPos.result()
       }
 
+      // A comment at the end of a case or a lambda is shared with its body when
+      // it trails the last statement: leave it to the body, visited next.
+      def endComment(t: Tree): Option[Tree.Comments] = {
+        val bodyComment = t match {
+          case t: CaseTree => t.body.endComment
+          case t: Term.FunctionLike => t.body.endComment
+          case _ => None
+        }
+        t.endComment.filterNot { ec =>
+          bodyComment.exists(_.pos.start == ec.pos.start)
+        }
+      }
+
       if (input.text.contains(Anchor.Ok)) {
         tree.foreach { t =>
-          t.endComment.foreach { ec =>
+          endComment(t).foreach { ec =>
             val ownerPos = t.pos
             // include line start in case the rule captures leading tokens
             val start = EscapeOffset(ownerPos.start - ownerPos.startColumn)
