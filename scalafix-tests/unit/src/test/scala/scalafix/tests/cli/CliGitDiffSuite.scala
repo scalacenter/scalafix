@@ -298,6 +298,59 @@ class CliGitDiffSuite extends AnyFunSuite with DiffAssertions {
       assert(!obtained.contains("keepVar"))
   }
 
+  gitTest("diff skips unchanged files before processing", SkipWindows) {
+    (fs, git, cli) =>
+      val oldCode = "unchanged.scala"
+      val newCode = "changed.scala"
+      fs.add(oldCode, "object Old { var x = 1 }")
+      fs.add(newCode, "object Changed { val x = 1 }")
+      git.add(oldCode)
+      git.add(newCode)
+      addConf(fs, git)
+      git.commit()
+
+      val clean = runDiff(cli, ExitStatus.Ok, "--verbose", "--check")
+      assert(!clean.contains("Processing ("))
+
+      fs.replace(newCode, "object Changed { var x = 1 }")
+      val changed = runDiff(cli, ExitStatus.LinterError, "--verbose", "--check")
+      val visits =
+        changed.linesIterator.filter(_.contains("Processing (")).toList
+      assert(visits.size == 1)
+      assert(visits.head.contains(fs.absPath(newCode)))
+      assert(!changed.contains(fs.absPath(oldCode)))
+  }
+
+  gitTest("diff skips parsing unchanged invalid files", SkipWindows) {
+    (fs, git, cli) =>
+      val oldCode = "invalid.scala"
+      fs.add(oldCode, "object Invalid {")
+      git.add(oldCode)
+      addConf(fs, git)
+      git.commit()
+
+      runDiff(cli, ExitStatus.Ok, "--check")
+      cli.run(ExitStatus.ParseError, Array("--check"))
+  }
+
+  gitTest("diff without any eligible source files is still an error") {
+    (fs, git, cli) =>
+      addConf(fs, git)
+      git.commit()
+      runDiff(cli, ExitStatus.NoFilesError, "--check")
+  }
+
+  gitTest("diff stdout still prints unchanged files", SkipWindows) {
+    (fs, git, cli) =>
+      val code = "object Unchanged { val x = 1 }"
+      fs.add("unchanged.scala", code)
+      git.add("unchanged.scala")
+      addConf(fs, git)
+      git.commit()
+
+      assert(runDiff(cli, ExitStatus.Ok, "--stdout").contains(code))
+  }
+
   private def runDiff(cli: Cli, expected: ExitStatus, args: String*): String =
     noColor(
       cli.run(

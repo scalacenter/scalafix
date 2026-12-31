@@ -15,14 +15,15 @@ object DiffDisable {
 
 sealed trait DiffDisable {
   def isDisabled(position: Position): Boolean
-  def isDisabled(file: Input): Boolean
+  final def isDisabled(file: Input): Boolean = isDisabledFile(file.syntax)
+  def isDisabledFile(path: String): Boolean
   def canSkip: Boolean
 }
 
 object EmptyDiff extends DiffDisable {
   override def canSkip: Boolean = true
   def isDisabled(position: Position): Boolean = false
-  def isDisabled(file: Input): Boolean = false
+  override def isDisabledFile(path: String): Boolean = false
 }
 
 class FullDiffDisable(diffs: List[GitDiff]) extends DiffDisable {
@@ -40,8 +41,8 @@ class FullDiffDisable(diffs: List[GitDiff]) extends DiffDisable {
     }
   }.toMap
 
-  def isDisabled(file: Input): Boolean =
-    !(newFiles.contains(file.syntax) || modifiedFiles.contains(file.syntax))
+  override def isDisabledFile(path: String): Boolean =
+    !(newFiles.contains(path) || modifiedFiles.contains(path))
 
   def isDisabled(position: Position): Boolean = {
     def isAddition: Boolean =
