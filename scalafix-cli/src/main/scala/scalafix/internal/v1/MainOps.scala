@@ -408,7 +408,15 @@ object MainOps {
   }
 
   def run(args: ValidatedArgs): ExitStatus = {
-    val (files, discoveryError) = getFilesFrom(args)
+    val (discoveredFiles, discoveryError) = getFilesFrom(args)
+    // Keep the full discovery result for exit-code handling, and preserve
+    // stdout mode, which also prints unchanged source files.
+    val files =
+      if (args.diffDisable.canSkip || args.args.stdout) discoveredFiles
+      else
+        discoveredFiles.filterNot(file =>
+          args.diffDisable.isDisabledFile(file.toString)
+        )
     var i = 0
     val N = files.length
     val width = N.toString.length
@@ -437,7 +445,7 @@ object MainOps {
 
     args.rules.rules.foreach(_.afterComplete())
 
-    val result = adjustExitCode(args, exit, files)
+    val result = adjustExitCode(args, exit, discoveredFiles)
     if (fixable > 0) {
       val noun = if (fixable == 1) "file" else "files"
       // "Also" tells the count apart from any lint report printed above
